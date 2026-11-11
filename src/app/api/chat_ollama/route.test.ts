@@ -2,6 +2,18 @@ import { describe, expect, test, vi, beforeEach } from 'vitest';
 import { POST } from './route';
 import { streamText, convertToModelMessages } from 'ai';
 
+// Mock the database so unit tests don't insert dummy rows into ai_db
+vi.mock('@/db', () => ({
+  db: {
+    insert: vi.fn(() => ({
+      values: vi.fn(() => ({
+        returning: vi.fn(async () => [{ id: 999 }]),
+      })),
+    })),
+  },
+}));
+
+
 // Mock the 'ai' package so unit tests run fast without needing Ollama active
 vi.mock('ai', async (importOriginal) => {
   const actual = await importOriginal<typeof import('ai')>();

@@ -1,19 +1,66 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useChat } from '@ai-sdk/react';
 import { DefaultChatTransport } from 'ai';
 import { Button } from '@/components/ui/button';
 
 export default function OllamaChatPage() {
   const [input, setInput] = useState('');
+  const [chatId, setChatId] = useState<number | null>(null);
+  const chatIdRef = useRef<number | null>(null);
 
-  // Connect the chat hook to your custom /api/chat_ollama route
-  const { messages, sendMessage, status } = useChat({
+  useEffect(() => {
+    chatIdRef.current = chatId;
+  }, [chatId]);
+
+  const { messages, setMessages, sendMessage, status } = useChat({
     transport: new DefaultChatTransport({
       api: '/api/chat_ollama',
+      fetch: async (url, options) => {
+        if (options?.body && typeof options.body === 'string') {
+          const parsedBody = JSON.parse(options.body);
+          parsedBody.chatId = chatIdRef.current;
+          options = { ...options, body: JSON.stringify(parsedBody) };
+        }
+
+        const response = await globalThis.fetch(url, options);
+
+        // Save newly created chatId in URL and browser localStorage
+        const serverChatId = response.headers.get('X-Chat-Id');
+        if (serverChatId && !chatIdRef.current) {
+          const numericId = Number(serverChatId);
+          setChatId(numericId);
+          chatIdRef.current = numericId;
+          localStorage.setItem('activeOllamaChatId', String(numericId));
+          window.history.replaceState(null, '', `/ollama?chatId=${numericId}`);
+        }
+
+        return response;
+      },
     }),
   });
+
+  // Restore saved messages from URL (?chatId=) or fallback to browser localStorage
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const savedId = params.get('chatId') || localStorage.getItem('activeOllamaChatId');
+
+    if (savedId) {
+      const numericId = Number(savedId);
+      setChatId(numericId);
+      chatIdRef.current = numericId;
+      window.history.replaceState(null, '', `/ollama?chatId=${numericId}`);
+
+      fetch(`/api/chat_ollama?chatId=${numericId}`)
+        .then((res) => res.json())
+        .then((data) => {
+          if (data.messages) {
+            setMessages(data.messages);
+          }
+        });
+    }
+  }, [setMessages]);
 
   const isLoading = status === 'submitted' || status === 'streaming';
 
@@ -25,13 +72,26 @@ export default function OllamaChatPage() {
     setInput('');
   };
 
+  const handleNewChat = () => {
+    setChatId(null);
+    chatIdRef.current = null;
+    setMessages([]);
+    localStorage.removeItem('activeOllamaChatId');
+    window.history.replaceState(null, '', '/ollama');
+  };
+
   return (
-    <div className="flex flex-col h-screen max-w-2xl mx-auto p-4">
-      <header className="border-b pb-4 mb-4">
-        <h1 className="text-xl font-bold">Social Media AI Agent (Local Qwen 1.5B)</h1>
-        <p className="text-sm text-muted-foreground">
-          Connected to local Ollama via Next.js 16
-        </p>
+    <div className="flex flex-col h-screen w-full max-w-2xl lg:max-w-5xl xl:max-w-6xl mx-auto p-4">
+      <header className="flex items-center justify-between border-b pb-4 mb-4">
+        <div>
+          <h1 className="text-2xl font-bold">Social Media AI Agent (Local Qwen 1.5B)</h1>
+          <p className="text-sm text-muted-foreground">
+            {chatId ? `Session #${chatId} · Saved in PostgreSQL` : 'New Session · Connected to local Ollama'}
+          </p>
+        </div>
+        <Button variant="outline" size="sm" onClick={handleNewChat} disabled={isLoading}>
+          New Chat
+        </Button>
       </header>
 
       {/* Chat History Container */}
@@ -45,7 +105,7 @@ export default function OllamaChatPage() {
         {messages.map((m) => (
           <div
             key={m.id}
-            className={`p-3 rounded-lg max-w-[85%] ${
+            className={`p-3 rounded-lg max-w-[85%] lg:max-w-[75%] ${
               m.role === 'user'
                 ? 'bg-primary text-primary-foreground ml-auto'
                 : 'bg-muted text-foreground'
