@@ -8,7 +8,7 @@ import {
 import { createOpenAI } from '@ai-sdk/openai';
 import { db } from '@/db';
 import { chatsTable, messagesTable } from '@/db/schema';
-import { eq, asc } from 'drizzle-orm';
+import { eq, asc, desc } from 'drizzle-orm';
 
 const aiProvider = createOpenAI({
   baseURL: process.env.AI_BASE_URL || 'http://localhost:11434/v1',
@@ -24,13 +24,23 @@ function extractMessageText(message: UIMessage): string {
     .join('');
 }
 
-// 1. Load saved messages from PostgreSQL when page reloads
+// 1. Load saved chats list and messages for the selected chatId
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const chatIdParam = searchParams.get('chatId');
 
+  // Always fetch the list of all chats ordered from newest to oldest
+  const chats = await db
+    .select({
+      id: chatsTable.id,
+      title: chatsTable.title,
+      createdAt: chatsTable.createdAt,
+    })
+    .from(chatsTable)
+    .orderBy(desc(chatsTable.id));
+
   if (!chatIdParam) {
-    return Response.json({ messages: [] });
+    return Response.json({ chats, messages: [] });
   }
 
   const chatId = Number(chatIdParam);
@@ -40,17 +50,29 @@ export async function GET(req: Request) {
     .where(eq(messagesTable.chatId, chatId))
     .orderBy(asc(messagesTable.id));
 
-  // Convert database rows into UIMessage format expected by useChat
   const uiMessages: UIMessage[] = rows.map((row) => ({
     id: String(row.id),
     role: row.role as 'user' | 'assistant' | 'system',
     parts: [{ type: 'text', text: row.content }],
   }));
 
-  return Response.json({ messages: uiMessages });
+  return Response.json({ chats, messages: uiMessages });
 }
 
-// 2. Process new message, reuse or create chatId, and stream response
+// 2. Delete a chat session (cascades to messages automatically)
+export async function DELETE(req: Request) {
+  const { searchParams } = new URL(req.url);
+  const chatIdParam = searchParams.get('chatId');
+
+  if (!chatIdParam) {
+    return Response.json({ error: 'chatId is required' }, { status: 400 });
+  }
+
+  await db.delete(chatsTable).where(eq(chatsTable.id, Number(chatIdParam)));
+  return Response.json({ deleted: true });
+}
+
+// 3. Process new message, reuse or create chatId, and stream response
 export async function POST(req: Request) {
   const { messages, chatId }: { messages: UIMessage[]; chatId?: number } = await req.json();
 
@@ -91,7 +113,6 @@ export async function POST(req: Request) {
     },
   });
 
-  // Pass the activeChatId back to the browser in a custom response header
   return createUIMessageStreamResponse({
     stream: toUIMessageStream({ stream: result.stream }),
     headers: {
