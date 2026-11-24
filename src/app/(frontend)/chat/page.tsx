@@ -12,13 +12,15 @@ interface GetChatApiResponse {
   messages?: UIMessage[];
 }
 
-function OllamaChatContent() {
+function LLMChatContent() {
   const searchParams = useSearchParams();
 
   const [chats, setChats] = useState<ChatSession[]>([]);
   const [activeChatId, setActiveChatId] = useState<number | null>(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [input, setInput] = useState('');
+  const [postingId, setPostingId] = useState<string | null>(null);
+  const [postedDates, setPostedDates] = useState<Record<string, string>>({});
 
   const activeChatIdRef = useRef<number | null>(null);
   const isInitializedRef = useRef(false);
@@ -28,9 +30,12 @@ function OllamaChatContent() {
     activeChatIdRef.current = activeChatId;
   }, [activeChatId]);
 
+  /**
+   * Fetches all saved chat sessions for the sidebar.
+   */
   const fetchChats = useCallback(async () => {
     try {
-      const res = await fetch('/api/chat_ollama');
+      const res = await fetch('/api/chat_llm');
       if (!res.ok) return;
       const data: GetChatApiResponse = await res.json();
       if (Array.isArray(data.chats)) {
@@ -41,10 +46,30 @@ function OllamaChatContent() {
     }
   }, []);
 
+  /**
+   * Loads persisted messages for a specific chat session from PostgreSQL.
+   */
+  const loadChatMessages = useCallback(
+    async (id: number) => {
+      try {
+        const res = await fetch(`/api/chat_llm?chatId=${id}`);
+        if (!res.ok) return;
+        const data: GetChatApiResponse = await res.json();
+        if (Array.isArray(data.messages)) {
+          setMessages(data.messages);
+        }
+      } catch (err) {
+        console.error('Failed to load messages:', err);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+
   const transport = useMemo(
     () =>
       new DefaultChatTransport({
-        api: '/api/chat_ollama',
+        api: '/api/chat_llm',
         fetch: async (url, init) => {
           const response = await globalThis.fetch(url, init);
           const headerChatId = response.headers.get('X-Chat-Id');
@@ -52,8 +77,8 @@ function OllamaChatContent() {
             const parsedId = Number(headerChatId);
             if (!Number.isNaN(parsedId) && parsedId !== activeChatIdRef.current) {
               setActiveChatId(parsedId);
-              localStorage.setItem('activeOllamaChatId', String(parsedId));
-              window.history.replaceState(null, '', `/ollama_chat?chatId=${parsedId}`);
+              localStorage.setItem('activeChatId', String(parsedId));
+              window.history.replaceState(null, '', `/chat?chatId=${parsedId}`);
               fetchChats();
             }
           }
@@ -67,26 +92,13 @@ function OllamaChatContent() {
     transport,
     onFinish: () => {
       fetchChats();
+      if (activeChatIdRef.current) {
+        loadChatMessages(activeChatIdRef.current);
+      }
     },
   });
 
   const isLoading = status === 'submitted' || status === 'streaming';
-
-  const loadChatMessages = useCallback(
-    async (id: number) => {
-      try {
-        const res = await fetch(`/api/chat_ollama?chatId=${id}`);
-        if (!res.ok) return;
-        const data: GetChatApiResponse = await res.json();
-        if (Array.isArray(data.messages)) {
-          setMessages(data.messages);
-        }
-      } catch (err) {
-        console.error('Failed to load messages:', err);
-      }
-    },
-    [setMessages]
-  );
 
   useEffect(() => {
     if (isInitializedRef.current) return;
@@ -94,7 +106,7 @@ function OllamaChatContent() {
 
     fetchChats();
     const urlId = searchParams.get('chatId');
-    const storedId = localStorage.getItem('activeOllamaChatId');
+    const storedId = localStorage.getItem('activeChatId');
     const resolvedId = urlId ? Number(urlId) : storedId ? Number(storedId) : null;
 
     if (resolvedId && !Number.isNaN(resolvedId)) {
@@ -111,25 +123,23 @@ function OllamaChatContent() {
     const trimmed = input.trim();
     if (!trimmed || isLoading) return;
     setInput('');
-    sendMessage(
-      { text: trimmed },
-      { body: { chatId: activeChatId } }
-    );
+    sendMessage({ text: trimmed }, { body: { chatId: activeChatId } });
   };
 
   const handleSelectChat = (id: number) => {
     if (id === activeChatId) return;
     setActiveChatId(id);
-    localStorage.setItem('activeOllamaChatId', String(id));
-    window.history.replaceState(null, '', `/ollama_chat?chatId=${id}`);
+    localStorage.setItem('activeChatId', String(id));
+    window.history.replaceState(null, '', `/chat?chatId=${id}`);
     loadChatMessages(id);
   };
 
   const handleNewChat = () => {
     setActiveChatId(null);
     setMessages([]);
-    localStorage.removeItem('activeOllamaChatId');
-    window.history.replaceState(null, '', '/ollama_chat');
+    setPostedDates({});
+    localStorage.removeItem('activeChatId');
+    window.history.replaceState(null, '', '/chat');
   };
 
   const handleDeleteChat = async (id: number, e: React.MouseEvent) => {
@@ -137,7 +147,7 @@ function OllamaChatContent() {
     if (!window.confirm('Are you sure you want to delete this chat?')) return;
 
     try {
-      const res = await fetch(`/api/chat_ollama?chatId=${id}`, { method: 'DELETE' });
+      const res = await fetch(`/api/chat_llm?chatId=${id}`, { method: 'DELETE' });
       if (res.ok) {
         setChats((prev) => prev.filter((c) => c.id !== id));
         if (activeChatId === id) {
@@ -146,6 +156,47 @@ function OllamaChatContent() {
       }
     } catch (err) {
       console.error('Failed to delete chat:', err);
+    }
+  };
+
+  /**
+   * Sends an approved assistant response to the Mastodon publishing agent
+   * and saves the returned human-readable publication timestamp in state.
+   */
+  const handlePostToMastodon = async (messageId: string, textContent: string) => {
+    if (postingId) return;
+    setPostingId(messageId);
+
+    try {
+      const numericId = Number(messageId);
+      const res = await fetch('/api/agents/mastodon', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          content: textContent,
+          messageId: Number.isInteger(numericId) && numericId > 0 ? numericId : undefined,
+        }),
+      });
+
+      const data = (await res.json()) as {
+        success?: boolean;
+        postedAt?: string;
+        error?: string;
+      };
+
+      if (!res.ok || !data.success) {
+        alert(data.error || 'Failed to publish post to Mastodon');
+        return;
+      }
+
+      if (data.postedAt) {
+        setPostedDates((prev) => ({ ...prev, [messageId]: data.postedAt! }));
+      }
+    } catch (err) {
+      console.error('Mastodon post error:', err);
+      alert('Network error while posting to Mastodon');
+    } finally {
+      setPostingId(null);
     }
   };
 
@@ -176,7 +227,7 @@ function OllamaChatContent() {
                   Ready to craft your next post
                 </p>
                 <p className="text-base text-slate-400">
-                  Draft content for X/Twitter, Telegram, and Facebook
+                  Draft content in English and publish directly to Mastodon
                 </p>
               </div>
             ) : (
@@ -190,6 +241,10 @@ function OllamaChatContent() {
                       .join('')
                   : '';
 
+                const savedPostedDate =
+                  postedDates[m.id] ||
+                  (m.metadata as { postedAt?: string } | undefined)?.postedAt;
+
                 return (
                   <div
                     key={m.id}
@@ -202,7 +257,26 @@ function OllamaChatContent() {
                           : 'bg-transparent text-slate-800'
                       }`}
                     >
-                      {textContent}
+                      <div>{textContent}</div>
+
+                      {m.role === 'assistant' && textContent && !isLoading && (
+                        <div className="mt-3 flex items-center justify-end">
+                          {savedPostedDate ? (
+                            <span className="text-xs font-medium text-emerald-700 bg-emerald-50 px-3.5 py-1.5 rounded-full">
+                              Posted on Mastodon · {savedPostedDate}
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={postingId === m.id}
+                              onClick={() => handlePostToMastodon(m.id, textContent)}
+                              className="w-fit px-4 py-1.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium border-0 transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              {postingId === m.id ? 'Posting...' : 'post on Mastodon'}
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -211,7 +285,6 @@ function OllamaChatContent() {
             <div ref={messagesEndRef} />
           </div>
         </div>
-
         <ChatInput
           input={input}
           isLoading={isLoading}
@@ -224,7 +297,7 @@ function OllamaChatContent() {
   );
 }
 
-export default function OllamaChatPage() {
+export default function ChatPage() {
   return (
     <Suspense
       fallback={
@@ -233,7 +306,7 @@ export default function OllamaChatPage() {
         </div>
       }
     >
-      <OllamaChatContent />
+      <LLMChatContent />
     </Suspense>
   );
 }

@@ -1,3 +1,6 @@
+sudo systemctl start postgresql && sudo systemctl start ollama.service
+
+npm run test:run && npx tsc --noEmit
 Here is a clear, structured summary of the local development environment we have built and how each tool interacts to power your AI agent application.
 
 1. Installed Environments & Core Tools

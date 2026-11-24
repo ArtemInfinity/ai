@@ -44,7 +44,7 @@ export function ChatInput({
   };
 
   return (
-    <div className="absolute bottom-[100px] left-0 right-0 pointer-events-none z-20 px-4">
+    <div className="absolute bottom-25 left-0 right-0 pointer-events-none z-20 px-4">
       <div className="max-w-3xl mx-auto pointer-events-auto">
         <form
           onSubmit={handleFormSubmit}
@@ -57,7 +57,7 @@ export function ChatInput({
             onChange={(e) => onChange(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder="Ask Social Media AI Agent to draft a post..."
-            className="w-full resize-none bg-transparent border-0 outline-none focus:ring-0 text-base text-slate-800 placeholder:text-slate-500 max-h-[180px] py-1.5 leading-relaxed"
+            className="w-full resize-none bg-transparent border-0 outline-none focus:ring-0 text-base text-slate-800 placeholder:text-slate-500 max-h-45 py-1.5 leading-relaxed"
           />
 
           {isLoading ? (
